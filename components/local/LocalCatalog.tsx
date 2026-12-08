@@ -135,10 +135,10 @@ function LocalCatalog({
           ref={inputRef}
           type="file"
           multiple
-          // @ts-expect-error -- webkitdirectory and directory aren't typed in
-          // React's input attribute interface but are valid HTML attributes
-          // for selecting a folder of files.
           webkitdirectory=""
+          // @ts-expect-error -- directory isn't typed in React's input
+          // attribute interface but is a valid HTML attribute for selecting
+          // a folder of files.
           directory=""
           className={styles.hiddenInput}
           onChange={onPick}
