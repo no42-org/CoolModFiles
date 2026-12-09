@@ -45,7 +45,7 @@
     "sass": "^1.108.2"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.65.2",
     "@types/file-saver": "^2.0.7",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
