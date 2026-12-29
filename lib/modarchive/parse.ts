@@ -22,7 +22,15 @@
 // All chart pages return ~40 items per page, paginated up to 25 pages.
 // We fetch page 1 only — explicit v1 scope.
 
-import * as cheerio from "cheerio";
+import { selectAll, selectOne } from "css-select";
+import type { AnyNode, Element } from "domhandler";
+import {
+  getParent,
+  nextElementSibling,
+  prevElementSibling,
+  textContent,
+} from "domutils";
+import { parseDocument } from "htmlparser2";
 import type {
   Genre,
   GenreCategory,
@@ -31,23 +39,61 @@ import type {
   PersonItem,
 } from "./types";
 
+type Root = AnyNode | AnyNode[];
+
+// Descendants of `root` matching `selector`, in document order.
+function findAll(selector: string, root: Root): Element[] {
+  return selectAll<AnyNode, Element>(selector, root);
+}
+
+// Trimmed text of the first descendant of `root` matching `selector`.
+// Empty when nothing matches or `root` is null.
+function findText(selector: string, root: Root | null): string {
+  const el = root && selectOne<AnyNode, Element>(selector, root);
+  return el ? textContent(el).trim() : "";
+}
+
+// Nearest ancestor of `el` with the given tag name.
+function ancestor(el: Element, tag: string): Element | null {
+  let node = getParent(el);
+  while (node && !("name" in node && node.name === tag)) {
+    node = getParent(node as Element);
+  }
+  return node as Element | null;
+}
+
+// Text of the `span.module-listing` in the table cell after the one holding `el`.
+function nextCellListing(el: Element): string {
+  const cell = ancestor(el, "td");
+  const next = cell && nextElementSibling(cell);
+  return next?.name === "td" ? findText("span.module-listing", next) : "";
+}
+
+// Rank from the `<h1 class="chart-listing-title">#N</h1>` in the row holding `el`.
+function rowRank(el: Element): number | undefined {
+  const m = findText("h1.chart-listing-title", ancestor(el, "tr")).match(
+    /(\d+)/
+  );
+  return m ? Number(m[1]) : undefined;
+}
+
 // Pagination on chart pages is rendered as a strip of `<a>` tags whose
 // hrefs include `&page=N#mods` (or `?page=N` etc). The currently active
 // page uses class `pagination-selected`. Total pages = max page number
 // referenced anywhere in the strip. If no pagination markup is found,
 // assume single-page result.
 export function parsePagination(html: string): Pagination {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const seen = new Set<number>();
   let active = 1;
-  $("a").each((_, el) => {
-    const href = $(el).attr("href") ?? "";
+  findAll("a", doc).forEach((el) => {
+    const href = el.attribs.href ?? "";
     const m = href.match(/[?&]page=(\d+)/);
     if (!m) return;
     const n = Number(m[1]);
     if (!Number.isFinite(n) || n <= 0) return;
     seen.add(n);
-    if ($(el).attr("class")?.includes("pagination-selected")) {
+    if (el.attribs.class?.includes("pagination-selected")) {
       active = n;
     }
   });
@@ -67,28 +113,18 @@ function extractIdFromHref(href: string): number | null {
 //   <span class="chart-listing">FILENAME.ext</span>
 //   <h1 class="chart-listing-title">#N</h1>           ← rank, in a sibling td
 export function parseModChart(html: string): ModItem[] {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const items: ModItem[] = [];
-  $("a.chart-listing-title").each((_, el) => {
-    const href = $(el).attr("href") ?? "";
+  findAll("a.chart-listing-title", doc).forEach((el) => {
+    const href = el.attribs.href ?? "";
     if (!href.startsWith("module.php?")) return;
     const id = extractIdFromHref(href);
     if (id === null) return;
-    const title = $(el).text().trim();
+    const title = textContent(el).trim();
     // Filename lives in the same <td> in a `<span class="chart-listing">`.
     const filename =
-      $(el).closest("td").find("span.chart-listing").first().text().trim() ||
-      undefined;
-    // Rank is in a sibling <td> as `<h1 class="chart-listing-title">#N</h1>`.
-    const rankText = $(el)
-      .closest("tr")
-      .find("h1.chart-listing-title")
-      .first()
-      .text()
-      .trim();
-    const rankMatch = rankText.match(/(\d+)/);
-    const rank = rankMatch ? Number(rankMatch[1]) : undefined;
-    items.push({ id, title, filename, rank });
+      findText("span.chart-listing", ancestor(el, "td")) || undefined;
+    items.push({ id, title, filename, rank: rowRank(el) });
   });
   return items;
 }
@@ -99,24 +135,16 @@ export function parsePeopleChart(
   html: string,
   expected: "artists" | "members"
 ): PersonItem[] {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const prefix = expected === "artists" ? "modules.php?" : "member.php?";
   const items: PersonItem[] = [];
-  $("a.chart-listing-title").each((_, el) => {
-    const href = $(el).attr("href") ?? "";
+  findAll("a.chart-listing-title", doc).forEach((el) => {
+    const href = el.attribs.href ?? "";
     if (!href.startsWith(prefix)) return;
     const id = extractIdFromHref(href);
     if (id === null) return;
-    const name = $(el).text().trim();
-    const rankText = $(el)
-      .closest("tr")
-      .find("h1.chart-listing-title")
-      .first()
-      .text()
-      .trim();
-    const rankMatch = rankText.match(/(\d+)/);
-    const rank = rankMatch ? Number(rankMatch[1]) : undefined;
-    items.push({ id, name, rank });
+    const name = textContent(el).trim();
+    items.push({ id, name, rank: rowRank(el) });
   });
   return items;
 }
@@ -132,30 +160,29 @@ export function parsePeopleChart(
 //     ...
 //   </ul>
 export function parseGenres(html: string): GenreCategory[] {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const categories: GenreCategory[] = [];
-  $("ul.genres").each((_, ul) => {
-    // Walk backwards from the <ul> to the nearest preceding <h1>
-    // sibling for the category name. cheerio doesn't have a clean
-    // `prevUntil` for headings of any name, so use prevAll.
-    const headerText = $(ul).prevAll("h1").first().text().trim();
+  findAll("ul.genres", doc).forEach((ul) => {
+    // The category name is the nearest <h1> sibling before the <ul>.
+    let header = prevElementSibling(ul);
+    while (header && header.name !== "h1") header = prevElementSibling(header);
+    const headerText = header ? textContent(header).trim() : "";
     if (!headerText) return;
     const genres: Genre[] = [];
-    $(ul)
-      .find("li.genres")
-      .each((_, li) => {
-        const a = $(li).find("a.genres").first();
-        const href = a.attr("href") ?? "";
-        const m = href.match(/query=(\d+)/);
-        if (!m) return;
-        const id = Number(m[1]);
-        const name = a.text().trim();
-        // Count is in the trailing " (NNN)" text node after the </a>.
-        const liText = $(li).text().trim();
-        const countMatch = liText.match(/\((\d+)\)\s*$/);
-        const count = countMatch ? Number(countMatch[1]) : undefined;
-        genres.push({ id, name, count });
-      });
+    findAll("li.genres", ul).forEach((li) => {
+      const a = selectOne<AnyNode, Element>("a.genres", li);
+      if (!a) return;
+      const href = a.attribs.href ?? "";
+      const m = href.match(/query=(\d+)/);
+      if (!m) return;
+      const id = Number(m[1]);
+      const name = textContent(a).trim();
+      // Count is in the trailing " (NNN)" text node after the </a>.
+      const liText = textContent(li).trim();
+      const countMatch = liText.match(/\((\d+)\)\s*$/);
+      const count = countMatch ? Number(countMatch[1]) : undefined;
+      genres.push({ id, name, count });
+    });
     if (genres.length > 0) {
       categories.push({ name: headerText, genres });
     }
@@ -169,18 +196,16 @@ export function parseGenres(html: string): GenreCategory[] {
 //      title="Track Title">filename.ext</a>
 //   <span class="module-listing">Track Title</span>
 export function parseGenreMods(html: string): ModItem[] {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const items: ModItem[] = [];
-  $('a.standard-link[href*="view_by_moduleid"]').each((_, el) => {
-    const href = $(el).attr("href") ?? "";
+  findAll('a.standard-link[href*="view_by_moduleid"]', doc).forEach((el) => {
+    const href = el.attribs.href ?? "";
     const m = href.match(/query=(\d+)/);
     if (!m) return;
     const id = Number(m[1]);
-    const filename = $(el).text().trim();
-    const titleAttr = $(el).attr("title")?.trim();
-    const titleSibling =
-      $(el).closest("td").next("td").find("span.module-listing").first().text().trim();
-    const title = titleAttr || titleSibling || filename;
+    const filename = textContent(el).trim();
+    const titleAttr = el.attribs.title?.trim();
+    const title = titleAttr || nextCellListing(el) || filename;
     items.push({ id, title, filename });
   });
   return items;
@@ -191,18 +216,16 @@ export function parseGenreMods(html: string): ModItem[] {
 //   <a class="module-listing" href="module.php?<id>" title="filename.mod">filename.mod</a>
 //   <span class="module-listing">Title (Subtitle)</span>
 export function parsePersonMods(html: string): ModItem[] {
-  const $ = cheerio.load(html);
+  const doc = parseDocument(html);
   const items: ModItem[] = [];
-  $("a.module-listing").each((_, el) => {
-    const href = $(el).attr("href") ?? "";
+  findAll("a.module-listing", doc).forEach((el) => {
+    const href = el.attribs.href ?? "";
     if (!href.startsWith("module.php?")) return;
     const id = extractIdFromHref(href);
     if (id === null) return;
-    const filename = $(el).text().trim();
+    const filename = textContent(el).trim();
     // Title lives in the next sibling <td>'s `<span class="module-listing">`.
-    const title =
-      $(el).closest("td").next("td").find("span.module-listing").first().text().trim() ||
-      filename;
+    const title = nextCellListing(el) || filename;
     items.push({ id, title, filename });
   });
   return items;
