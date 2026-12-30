@@ -27,7 +27,7 @@
   "author": "",
   "license": "GPL-3.0-only",
   "dependencies": {
-    "@fontsource/press-start-2p": "^5.3.1",
+    "@fontsource/press-start-2p": "^6.0.0",
     "copy-to-clipboard": "^4.0.2",
     "css-select": "^7.0.0",
     "domhandler": "^6.0.1",
