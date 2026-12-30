@@ -33,3 +33,8 @@ updates:
       - dependency-name: typescript
         update-types:
           - version-update:semver-major
+      # Next.js accepts only sass ^1.3.0 as a peer dependency, so sass 2 fails
+      # `npm ci` (see closed #279). Re-enable once upstream catches up.
+      - dependency-name: sass
+        update-types:
+          - version-update:semver-major
